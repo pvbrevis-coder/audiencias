@@ -625,19 +625,25 @@ def main():
                     med_real = sub["DURACION"].median()
                     std_prog = sub["DURACION_PROG"].std()
                     std_real = sub["DURACION"].std()
+                    iqr_prog = sub["DURACION_PROG"].quantile(0.75) - sub["DURACION_PROG"].quantile(0.25)
+                    iqr_real = sub["DURACION"].quantile(0.75) - sub["DURACION"].quantile(0.25)
                     diff = med_real - med_prog
-                    precision = min(med_prog, med_real) / max(med_prog, med_real) * 100 if max(med_prog, med_real) > 0 else 0
+                    sum_real = sub["DURACION"].sum()
+                    sum_prog = sub["DURACION_PROG"].sum()
+                    eficiencia = (sum_real / sum_prog * 100) if sum_prog > 0 else 0
+                    error = ((sum_real - sum_prog) / sum_prog * 100) if sum_prog > 0 else 0
                     
-                    s_prog_txt = f" (s = {fmt_float(std_prog)})" if not pd.isna(std_prog) else " (s = 0,0)"
-                    s_real_txt = f" (s = {fmt_float(std_real)})" if not pd.isna(std_real) else " (s = 0,0)"
+                    rq_prog_txt = f" (Rq = {fmt_float(iqr_prog)})" if not pd.isna(iqr_prog) else " (Rq = 0,0)"
+                    rq_real_txt = f" (Rq = {fmt_float(iqr_real)})" if not pd.isna(iqr_real) else " (Rq = 0,0)"
 
                     eff_rows.append({
                         "Tipo Audiencia": tipo,
                         "Cantidad": fmt_int(len(sub)),
-                        "Dur. Prog. (med.)": f"{fmt_float(med_prog)}{s_prog_txt}",
-                        "Dur. Real (med.)": f"{fmt_float(med_real)}{s_real_txt}",
+                        "Dur. Prog. (med.)": f"{fmt_float(med_prog)}{rq_prog_txt}",
+                        "Dur. Real (med.)": f"{fmt_float(med_real)}{rq_real_txt}",
                         "Diferencia": f"{'+' if diff > 0 else ''}{fmt_float(diff)} min",
-                        "Precisión": f"{fmt_float(precision)}%",
+                        "Eficiencia": f"{fmt_float(eficiencia)}%",
+                        "Error": f"{'+' if error > 0 else ''}{fmt_float(error)}%",
                     })
 
                 # Totales de la tabla de Eficiencia
@@ -645,19 +651,25 @@ def main():
                 med_real_t = df_eff["DURACION"].median()
                 std_prog_t = df_eff["DURACION_PROG"].std()
                 std_real_t = df_eff["DURACION"].std()
+                iqr_prog_t = df_eff["DURACION_PROG"].quantile(0.75) - df_eff["DURACION_PROG"].quantile(0.25)
+                iqr_real_t = df_eff["DURACION"].quantile(0.75) - df_eff["DURACION"].quantile(0.25)
                 diff_t = med_real_t - med_prog_t
-                prec_t = min(med_prog_t, med_real_t) / max(med_prog_t, med_real_t) * 100 if max(med_prog_t, med_real_t) > 0 else 0
+                sum_real_t = df_eff["DURACION"].sum()
+                sum_prog_t = df_eff["DURACION_PROG"].sum()
+                efic_t = (sum_real_t / sum_prog_t * 100) if sum_prog_t > 0 else 0
+                error_t = ((sum_real_t - sum_prog_t) / sum_prog_t * 100) if sum_prog_t > 0 else 0
                 
-                s_prog_t_txt = f" (s = {fmt_float(std_prog_t)})" if not pd.isna(std_prog_t) else " (s = 0,0)"
-                s_real_t_txt = f" (s = {fmt_float(std_real_t)})" if not pd.isna(std_real_t) else " (s = 0,0)"
+                rq_prog_t_txt = f" (Rq = {fmt_float(iqr_prog_t)})" if not pd.isna(iqr_prog_t) else " (Rq = 0,0)"
+                rq_real_t_txt = f" (Rq = {fmt_float(iqr_real_t)})" if not pd.isna(iqr_real_t) else " (Rq = 0,0)"
 
                 eff_rows.append({
                     "Tipo Audiencia": "Total",
                     "Cantidad": fmt_int(len(df_eff)),
-                    "Dur. Prog. (med.)": f"{fmt_float(med_prog_t)}{s_prog_t_txt}",
-                    "Dur. Real (med.)": f"{fmt_float(med_real_t)}{s_real_t_txt}",
+                    "Dur. Prog. (med.)": f"{fmt_float(med_prog_t)}{rq_prog_t_txt}",
+                    "Dur. Real (med.)": f"{fmt_float(med_real_t)}{rq_real_t_txt}",
                     "Diferencia": f"{'+' if diff_t > 0 else ''}{fmt_float(diff_t)} min",
-                    "Precisión": f"{fmt_float(prec_t)}%",
+                    "Eficiencia": f"{fmt_float(efic_t)}%",
+                    "Error": f"{'+' if error_t > 0 else ''}{fmt_float(error_t)}%",
                 })
 
                 eff_df = pd.DataFrame(eff_rows)
@@ -669,10 +681,11 @@ def main():
                         <tr>
                             <th>Tipo Audiencia</th>
                             <th>Cantidad</th>
-                            <th title="Mediana de la duración teórica agendada. Se acompaña entre paréntesis de su desviación estándar (s) como métrica complementaria de variabilidad.">Dur. Prog. (med.)</th>
-                            <th title="Mediana de la duración efectiva registrada cronométricamente en sala. Se acompaña entre paréntesis de su desviación estándar (s).">Dur. Real (med.)</th>
+                            <th title="Mediana de la duración teórica agendada. Se acompaña entre paréntesis del rango intercuartil (Rq = Q3 − Q1) como métrica de dispersión.">Dur. Prog. (med.)</th>
+                            <th title="Mediana de la duración efectiva registrada en sala. Se acompaña entre paréntesis del rango intercuartil (Rq = Q3 − Q1).">Dur. Real (med.)</th>
                             <th title="Diferencia matemática neta en minutos entre la Mediana Real y la Mediana Programada. Valores positivos indican subestimación de agendas.">Diferencia</th>
-                            <th title="Índice porcentual de exactitud en la planificación temporal. Se calcula como la razón del valor mínimo sobre el valor máximo de ambas medianas.">Precisión</th>
+                            <th title="Eficiencia de programación (%). Se calcula como (Σ tiempo real utilizado / Σ tiempo programado) × 100. 100% = programación exacta. Menor que 100% = se reserva más tiempo del necesario (subutilización). Mayor que 100% = la duración real excede lo programado (subestimación y riesgo operativo).">Eficiencia</th>
+                            <th title="Error de estimación (%). Se calcula como (Σ(tiempo real − tiempo programado) / Σ tiempo programado) × 100. Negativo = se está sobreestimando la duración. Positivo = se está subestimando la duración.">Error</th>
                         </tr>
                     </thead>
                     <tbody>
