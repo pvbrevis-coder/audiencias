@@ -65,18 +65,19 @@ st.markdown(f"""
     [data-testid="collapsedControl"] * {{ font-family: 'Material Symbols Rounded' !important; }}
 
     [data-testid="stSidebar"] {{ background: {C_PALE} !important; border-right: 1px solid {C_BORDER} !important; }}
-    [data-testid="stSidebar"] h3, [data-testid="stSidebar"] label {{ color: {C_DARK} !important; }}
-
-    /* Distribución estilizada para evitar solapamientos en las dos filas de la pestaña 2 */
-    div[data-testid="stCheckbox"] label p {{
+    
+    /* Título 'Filtros' en fuente Inter y opciones de Dropdown ajustadas al tamaño del label */
+    [data-testid="stSidebar"] h3 {{
         font-family: 'Inter', sans-serif !important;
-        font-size: 0.74rem !important;
-        white-space: nowrap !important;
-        text-overflow: ellipsis;
-        overflow: hidden;
+        font-weight: 700 !important;
+        color: {C_DARK} !important;
     }}
+    [data-testid="stSidebar"] label {{ color: {C_DARK} !important; font-size: 0.85rem !important; }}
+    
+    div[data-baseweb="select"] span {{ font-size: 0.85rem !important; }}
+    li[role="option"] {{ font-size: 0.85rem !important; font-family: 'Inter', sans-serif !important; }}
 
-    /* Control total azul sobre sliders nativos eliminando rastros rojos */
+    /* Configuración de color institucional azul para los Sliders nativos de Streamlit */
     div.stSlider div[data-baseweb="slider"] div {{ border-color: {C_ACCENT} !important; }}
     div.stSlider div[data-baseweb="slider"] div[style*="background"] {{ background-color: {C_ACCENT} !important; }}
     div.stSlider div[data-baseweb="slider"] div[role="slider"] {{
@@ -136,7 +137,7 @@ st.markdown(f"""
 """, unsafe_allow_html=True)
 
 
-# ─── HELPERS DE ASISTENCIA EVALUADOS ──────────────────────────────────────────
+# ─── HELPERS ANALÍTICOS DE VALIDACIÓN ─────────────────────────────────────────
 @st.cache_data
 def load_csv(file) -> tuple:
     for enc in ("utf-8-sig", "latin-1", "cp1252"):
@@ -188,6 +189,8 @@ def clean_data(df: pd.DataFrame) -> tuple:
     reasons = {k: v for k, v in reasons.items() if v > 0}
     return df, total, sum(reasons.values()), reasons
 
+
+# ─── AGGREGATED HEATMAP COMPUTATION (RESOLUCIÓN 1 MINUTO) ────────────────────
 def compute_aggregated(df_filtered: pd.DataFrame, salas: list, n_days: int):
     grid, counts_grid, sala_avg = {}, {}, {}
     for sala in salas:
@@ -214,6 +217,7 @@ def compute_aggregated(df_filtered: pd.DataFrame, salas: list, n_days: int):
         sala_avg[sala] = round(float(pct.mean()), 1)
     global_avg = round(float(np.mean(list(sala_avg.values()))), 1) if sala_avg else 0.0
     return grid, counts_grid, sala_avg, global_avg
+
 
 def build_heatmap_html(grid, counts_grid, salas, sala_avg, global_avg, n_days, chart_id="hm", title=None):
     data, all_vals = [], []
@@ -299,7 +303,8 @@ def build_heatmap_html(grid, counts_grid, salas, sala_avg, global_avg, n_days, c
     }},
     visualMap: {{
       min: 0, max: {max_val}, dimension: 2,
-      calculable: false, orient: 'horizontal', left: 'center', bottom: 0,
+      calculable: true, /* RESTAURADO: Permite el filtrado de datos mediante el slider */
+      orient: 'horizontal', left: 'center', bottom: 0,
       itemWidth: 13, itemHeight: 140,
       text: ['Max ' + fmt({max_val}) + '%', '0%'],
       textStyle: {{ fontSize: 10, fontFamily: 'Inter, sans-serif', color: '{C_MUTED}' }},
@@ -315,8 +320,8 @@ def build_heatmap_html(grid, counts_grid, salas, sala_avg, global_avg, n_days, c
 }})();
 </script>
 """
-    # COMPROBACIÓN COMPLETADA: Retorna estrictamente la tupla de 2 elementos esperada por la app
     return html_content, chart_h
+
 
 def build_scatter_html(df_eff, chart_id="scatter_eff"):
     tipos = sorted(df_eff["TIPO_AUDIENCIA"].dropna().unique())
@@ -346,7 +351,7 @@ def build_scatter_html(df_eff, chart_id="scatter_eff"):
   var dom = document.getElementById('{chart_id}');
   if (!dom) return;
   var chart = echarts.init(dom);
-  chart.setOption({{
+  var option = {{
     tooltip: {{
       backgroundColor: 'rgba(255,255,255,0.98)', borderColor: '{C_ACCENT}',
       textStyle: {{ color: '{C_TEXT}', fontFamily: 'Inter, sans-serif', fontSize: 12 }},
@@ -375,13 +380,14 @@ def build_scatter_html(df_eff, chart_id="scatter_eff"):
       axisLabel: {{ fontFamily: 'Inter, sans-serif', color: '{C_MUTED}' }}
     }},
     series: {json.dumps(all_series)}
-  }});
+  }};
+  chart.setOption(option);
   window.addEventListener('resize', function() {{ chart.resize(); }});
 }})();
 </script>
 """
 
-# ─── ENGINE RUNNER ────────────────────────────────────────────────────────────
+# ─── CORE APP MAIN ────────────────────────────────────────────────────────────
 def main():
     st.markdown('<h1 class="main-title">Uso de Salas: Análisis de Ocupación</h1>', unsafe_allow_html=True)
 
@@ -413,24 +419,22 @@ def main():
 
     st.markdown(f'<p class="sub-title">{tribunal_sel}</p>', unsafe_allow_html=True)
 
-    df_trib["DIA_SEMANA"] = df_trib["FEC_AUD"].dt.dayofweek.map(
-        {0:"Lunes",1:"Martes",2:"Miércoles",3:"Jueves",4:"Viernes",5:"Sábado",6:"Domingo"})
-
     min_d, max_d = df_trib["FEC_AUD"].min().date(), df_trib["FEC_AUD"].max().date()
     dr = st.sidebar.slider("Rango de fechas", min_value=min_d, max_value=max_d, value=(min_d, max_d), format="DD/MM/YYYY", key=f"range_{st.session_state['filter_reset_counter']}")
     d_start, d_end = (dr if isinstance(dr, (list, tuple)) and len(dr) == 2 else (dr, dr))
     df_trib = df_trib[(df_trib["FEC_AUD"].dt.date >= d_start) & (df_trib["FEC_AUD"].dt.date <= d_end)]
 
-    # Filtro de días sin Domingo
-    dias_semana_disponibles = ["Lunes","Martes","Miércoles","Jueves","Viernes","Sábado"]
-    dias_sel = st.sidebar.multiselect("Día de la semana", options=dias_semana_disponibles, default=[], placeholder="Seleccionar días", key=f"dias_{st.session_state['filter_reset_counter']}")
-    if dias_sel:
-        df_trib = df_trib[df_trib["DIA_SEMANA"].isin(dias_sel)]
-
+    # Se agregan los filtros de Tipo Audiencia y Tipo Causa requeridos
     tipos_disp_sidebar = sorted(df_trib["TIPO_AUDIENCIA"].dropna().unique())
     tipos_sel_sidebar = st.sidebar.multiselect("Tipo Audiencia", options=tipos_disp_sidebar, default=[], placeholder="Seleccionar tipos de audiencia", key=f"tipo_aud_{st.session_state['filter_reset_counter']}")
     if tipos_sel_sidebar:
         df_trib = df_trib[df_trib["TIPO_AUDIENCIA"].isin(tipos_sel_sidebar)]
+
+    if "TIP_CAUSA" in df_trib.columns:
+        tipos_causa_disp = sorted(df_trib["TIP_CAUSA"].dropna().unique())
+        tipos_causa_sel = st.sidebar.multiselect("Tipo Causa", options=tipos_causa_disp, default=[], placeholder="Seleccionar tipos de causa", key=f"tipo_cau_{st.session_state['filter_reset_counter']}")
+        if tipos_causa_sel:
+            df_trib = df_trib[df_trib["TIP_CAUSA"].isin(tipos_causa_sel)]
 
     salas_disp = sorted(df_trib["SALA"].dropna().unique(), key=natural_sort_key)
     salas_sel = st.sidebar.multiselect("Salas a visualizar", options=salas_disp, default=[], placeholder="Seleccionar salas", key=f"salas_{st.session_state['filter_reset_counter']}")
@@ -443,7 +447,7 @@ def main():
         if sel_est != "Todos":
             df_trib = df_trib[df_trib["ESTADO"] == sel_est]
 
-    # PANEL INFERIOR COORDENADO DE BOTONES EN SIDEBAR
+    # PANEL INFERIOR DE BOTONES EN SIDEBAR
     st.sidebar.markdown("---")
     col_b1, col_b2 = st.sidebar.columns(2)
     with col_b1:
@@ -465,6 +469,7 @@ def main():
     n_aud = len(df_trib)
     n_post15 = int((df_trib["HORA_INICIO"] >= "15:00").sum())
     n_realizadas = int((df_trib["ESTADO"].astype(str).str.strip().str.upper() == "REALIZADA").sum())
+    salas_usadas_freq = df_trib[df_trib["FEC_AUD"].notna()]["SALA"].nunique()
 
     txt_p15 = f"{fmt_float(n_post15 / n_realizadas * 100)}% del total de audiencias realizadas" if n_realizadas > 0 else "0%"
 
@@ -499,13 +504,15 @@ def main():
     # TAB 1: Uso de Salas
     # ══════════════════════════════════════════════════════════════════════════
     with tab1:
-        c1, c2, c3 = st.columns(3)
+        c1, c2, c3, c4 = st.columns(4)
         with c1:
             st.markdown(f'<div class="metric-card"><div class="metric-label">Días de funcionamiento</div><div class="metric-value">{fmt_int(n_days)}</div></div>', unsafe_allow_html=True)
         with c2:
             st.markdown(f'<div class="metric-card"><div class="metric-label">Total audiencias</div><div class="metric-value">{fmt_int(n_aud)}</div></div>', unsafe_allow_html=True)
         with c3:
             st.markdown(f'<div class="metric-card"><div class="metric-label">Promedio uso de salas</div><div class="metric-value">{fmt_float(global_avg)}%</div></div>', unsafe_allow_html=True)
+        with c4:
+            st.markdown(f'<div class="metric-card"><div class="metric-label">Salas usadas frecuentemente</div><div class="metric-value">{fmt_int(salas_usadas_freq)}</div></div>', unsafe_allow_html=True)
 
         st.markdown("---")
         html_code, hm_h = build_heatmap_html(grid, counts_grid, salas, sala_avg, global_avg, n_days, "hm_main")
@@ -554,36 +561,19 @@ def main():
             st.markdown(f'<div class="discard-card"><div style="font-size:0.85rem;color:{C_TEXT};"><b>Registros descartados en la limpieza inicial:</b> {fmt_int(null_records)} ({fmt_float(null_pct)}%)</div><div style="font-size:0.75rem;color:{C_MUTED};margin-top:4px;">{rh}</div></div>', unsafe_allow_html=True)
 
     # ══════════════════════════════════════════════════════════════════════════
-    # TAB 2: Uso por Tipo de Audiencia (2 Filas Balanceadas Equilibradas)
+    # TAB 2: Uso por Tipo de Audiencia (Lista desplegable multiselect restaurada)
     # ══════════════════════════════════════════════════════════════════════════
     with tab2:
         tipos_disp = sorted(df_hm["TIPO_AUDIENCIA"].dropna().unique())
         if not tipos_disp:
             st.info("No hay datos de tipos de audiencia válidos en el rango seleccionado.")
         else:
-            # REQUERIMIENTO COMPLETO: Distribución horizontal en 2 filas equilibradas sin texto descriptivo previo
-            tipos_sel = []
-            if tipos_disp:
-                num_items = len(tipos_disp)
-                num_cols = (num_items + 1) // 2
-                
-                # Fila 1
-                cols_row1 = st.columns(num_cols)
-                for idx in range(min(num_cols, num_items)):
-                    tipo = tipos_disp[idx]
-                    with cols_row1[idx]:
-                        if st.checkbox(tipo, value=True, key=f"chk_tab2_r1_{tipo}_{st.session_state['filter_reset_counter']}"):
-                            tipos_sel.append(tipo)
-                            
-                # Fila 2
-                if num_items > num_cols:
-                    cols_row2 = st.columns(num_cols)
-                    for idx in range(num_cols, num_items):
-                        col_idx = idx - num_cols
-                        tipo = tipos_disp[idx]
-                        with cols_row2[col_idx]:
-                            if st.checkbox(tipo, value=True, key=f"chk_tab2_r2_{tipo}_{st.session_state['filter_reset_counter']}"):
-                                tipos_sel.append(tipo)
+            tipos_sel = st.multiselect(
+                "Seleccionar tipos de audiencia simultáneos:", 
+                options=tipos_disp, 
+                default=tipos_disp, 
+                placeholder="Seleccionar..."
+            )
             
             st.markdown("<br>", unsafe_allow_html=True)
             
@@ -594,7 +584,6 @@ def main():
                 n_tipo_total = len(df_trib[df_trib["TIPO_AUDIENCIA"].isin(tipos_sel)])
                 
                 g_t, c_t, sa_t, ga_t = compute_aggregated(df_tipo_filtered, salas, n_days)
-                # REQUERIMIENTO CUMPLIDO: Nombre cambiado estrictamente a 'Agenda Combinada'
                 lbl_unificado = f"Agenda Combinada ({fmt_int(n_tipo_total)} audiencias)"
                 
                 html_t, ch_t = build_heatmap_html(g_t, c_t, salas, sa_t, ga_t, n_days, "hm_tipo_unificado", title=lbl_unificado)
@@ -623,69 +612,50 @@ def main():
                     sub = df_eff[df_eff["TIPO_AUDIENCIA"] == tipo]
                     med_prog = sub["DURACION_PROG"].median()
                     med_real = sub["DURACION"].median()
-                    std_prog = sub["DURACION_PROG"].std()
-                    std_real = sub["DURACION"].std()
-                    iqr_prog = sub["DURACION_PROG"].quantile(0.75) - sub["DURACION_PROG"].quantile(0.25)
-                    iqr_real = sub["DURACION"].quantile(0.75) - sub["DURACION"].quantile(0.25)
                     diff = med_real - med_prog
                     sum_real = sub["DURACION"].sum()
                     sum_prog = sub["DURACION_PROG"].sum()
                     eficiencia = (sum_real / sum_prog * 100) if sum_prog > 0 else 0
-                    error = ((sum_real - sum_prog) / sum_prog * 100) if sum_prog > 0 else 0
-                    
-                    rq_prog_txt = f" (Rq = {fmt_float(iqr_prog)})" if not pd.isna(iqr_prog) else " (Rq = 0,0)"
-                    rq_real_txt = f" (Rq = {fmt_float(iqr_real)})" if not pd.isna(iqr_real) else " (Rq = 0,0)"
 
                     eff_rows.append({
                         "Tipo Audiencia": tipo,
                         "Cantidad": fmt_int(len(sub)),
-                        "Dur. Prog. (med.)": f"{fmt_float(med_prog)}{rq_prog_txt}",
-                        "Dur. Real (med.)": f"{fmt_float(med_real)}{rq_real_txt}",
+                        "Dur. Prog. (med.)": fmt_float(med_prog),
+                        "Dur. Real (med.)": fmt_float(med_real),
                         "Diferencia": f"{'+' if diff > 0 else ''}{fmt_float(diff)} min",
                         "Eficiencia": f"{fmt_float(eficiencia)}%",
-                        "Error": f"{'+' if error > 0 else ''}{fmt_float(error)}%",
                     })
 
                 # Totales de la tabla de Eficiencia
                 med_prog_t = df_eff["DURACION_PROG"].median()
                 med_real_t = df_eff["DURACION"].median()
-                std_prog_t = df_eff["DURACION_PROG"].std()
-                std_real_t = df_eff["DURACION"].std()
-                iqr_prog_t = df_eff["DURACION_PROG"].quantile(0.75) - df_eff["DURACION_PROG"].quantile(0.25)
-                iqr_real_t = df_eff["DURACION"].quantile(0.75) - df_eff["DURACION"].quantile(0.25)
                 diff_t = med_real_t - med_prog_t
                 sum_real_t = df_eff["DURACION"].sum()
                 sum_prog_t = df_eff["DURACION_PROG"].sum()
                 efic_t = (sum_real_t / sum_prog_t * 100) if sum_prog_t > 0 else 0
-                error_t = ((sum_real_t - sum_prog_t) / sum_prog_t * 100) if sum_prog_t > 0 else 0
-                
-                rq_prog_t_txt = f" (Rq = {fmt_float(iqr_prog_t)})" if not pd.isna(iqr_prog_t) else " (Rq = 0,0)"
-                rq_real_t_txt = f" (Rq = {fmt_float(iqr_real_t)})" if not pd.isna(iqr_real_t) else " (Rq = 0,0)"
 
                 eff_rows.append({
                     "Tipo Audiencia": "Total",
                     "Cantidad": fmt_int(len(df_eff)),
-                    "Dur. Prog. (med.)": f"{fmt_float(med_prog_t)}{rq_prog_t_txt}",
-                    "Dur. Real (med.)": f"{fmt_float(med_real_t)}{rq_real_t_txt}",
+                    "Dur. Prog. (med.)": fmt_float(med_prog_t),
+                    "Dur. Real (med.)": fmt_float(med_real_t),
                     "Diferencia": f"{'+' if diff_t > 0 else ''}{fmt_float(diff_t)} min",
                     "Eficiencia": f"{fmt_float(efic_t)}%",
-                    "Error": f"{'+' if error_t > 0 else ''}{fmt_float(error_t)}%",
                 })
 
                 eff_df = pd.DataFrame(eff_rows)
                 
-                # Tabla estructurada con tooltips explicativos analíticos flotantes
+                # Tabla estructurada, removiendo Rq y Error de los cálculos y explicaciones
                 eff_table_html = f"""
                 <table class="custom-table" style="max-width:1050px;">
                     <thead>
                         <tr>
                             <th>Tipo Audiencia</th>
                             <th>Cantidad</th>
-                            <th title="Mediana de la duración teórica agendada. Se acompaña entre paréntesis del rango intercuartil (Rq = Q3 − Q1) como métrica de dispersión.">Dur. Prog. (med.)</th>
-                            <th title="Mediana de la duración efectiva registrada en sala. Se acompaña entre paréntesis del rango intercuartil (Rq = Q3 − Q1).">Dur. Real (med.)</th>
+                            <th title="Mediana de la duración teórica agendada.">Dur. Prog. (med.)</th>
+                            <th title="Mediana de la duración efectiva registrada cronométricamente en sala.">Dur. Real (med.)</th>
                             <th title="Diferencia matemática neta en minutos entre la Mediana Real y la Mediana Programada. Valores positivos indican subestimación de agendas.">Diferencia</th>
                             <th title="Eficiencia de programación (%). Se calcula como (Σ tiempo real utilizado / Σ tiempo programado) × 100. 100% = programación exacta. Menor que 100% = se reserva más tiempo del necesario (subutilización). Mayor que 100% = la duración real excede lo programado (subestimación y riesgo operativo).">Eficiencia</th>
-                            <th title="Error de estimación (%). Se calcula como (Σ(tiempo real − tiempo programado) / Σ tiempo programado) × 100. Negativo = se está sobreestimando la duración. Positivo = se está subestimando la duración.">Error</th>
                         </tr>
                     </thead>
                     <tbody>
