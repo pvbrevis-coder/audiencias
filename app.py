@@ -11,6 +11,7 @@ st.set_page_config(page_title="Uso de Salas", layout="wide")
 ANALYSIS_COLS = [
     "TRIBUNAL", "SALA", "FEC_AUD", "HORA_INICIO", "HORA_FIN",
     "TIPO_AUDIENCIA", "TIP_CAUSA", "ESTADO",
+    "HORA_INI_PROG", "HORA_FIN_PROG",
 ]
 KEY_COLS = ["FEC_AUD", "HORA_INICIO", "HORA_FIN", "SALA"]
 TIME_START, TIME_END = "08:00", "15:01"
@@ -185,6 +186,11 @@ def clean_data(df: pd.DataFrame) -> tuple:
 
     for col in ["DURACION", "DURACION_PROG"]:
         if col in df.columns: df[col] = pd.to_numeric(df[col], errors="coerce")
+
+    # Normalizar horas programadas (no descartan, solo se limpian)
+    for col in ["HORA_INI_PROG", "HORA_FIN_PROG"]:
+        if col in df.columns:
+            df[col] = normalize_time(df[col])
 
     reasons = {k: v for k, v in reasons.items() if v > 0}
     return df, total, sum(reasons.values()), reasons
@@ -387,6 +393,148 @@ def build_scatter_html(df_eff, chart_id="scatter_eff"):
 </script>
 """
 
+HORA_CIERRE = "14:00"
+HORA_CIERRE_MINS = 14 * 60
+
+MESES_ES = {1:"ene",2:"feb",3:"mar",4:"abr",5:"may",6:"jun",
+            7:"jul",8:"ago",9:"sep",10:"oct",11:"nov",12:"dic"}
+
+def build_daily_heatmap_html(df_sala, sala_name, dates, chart_id="hm_daily"):
+    """Heatmap diario: X=fechas, Y=minutos 08:00-15:01. Una sala."""
+    n_dates = len(dates)
+
+    show_daily = n_dates <= 30
+    x_labels = []
+    for i, d in enumerate(dates):
+        lbl = f"{d.day:02d}-{MESES_ES[d.month]}"
+        x_labels.append(lbl if (show_daily or i % 7 == 0) else "")
+
+    y_labels = [s if i % 30 == 0 else "" for i, s in enumerate(TIME_SLOTS)]
+
+    data = []
+    date_stats = {}
+
+    for di, date_val in enumerate(dates):
+        df_day = df_sala[df_sala["FEC_AUD"].dt.date == date_val]
+        occupied = np.zeros(N_SLOTS, dtype=np.int32)
+
+        if not df_day.empty:
+            hs = df_day["HORA_INICIO"].str[:2].astype(int).values
+            ms = df_day["HORA_INICIO"].str[3:5].astype(int).values
+            mins_s = (hs * 60 + ms) - 480
+            he = df_day["HORA_FIN"].str[:2].astype(int).values
+            me = df_day["HORA_FIN"].str[3:5].astype(int).values
+            mins_e = (he * 60 + me) - 480
+            mins_e = np.where(mins_s == mins_e, mins_e + 1, mins_e)
+            ist = mins_s.clip(0, N_SLOTS)
+            ien = mins_e.clip(0, N_SLOTS)
+            for s, e in zip(ist, ien):
+                occupied[s:e] += 1
+
+            # Hora inicio: min(HORA_INI_PROG) del día para esa sala/tribunal
+            if "HORA_INI_PROG" in df_day.columns:
+                hi_prog_valid = df_day["HORA_INI_PROG"].dropna()
+                hi_prog_valid = hi_prog_valid[hi_prog_valid.str.match(r"^\d{2}:\d{2}$", na=False)]
+                if not hi_prog_valid.empty:
+                    hora_inicio_min = hi_prog_valid.min()
+                else:
+                    hora_inicio_min = df_day["HORA_INICIO"].min()
+            else:
+                hora_inicio_min = df_day["HORA_INICIO"].min()
+            hi_mins = int(hora_inicio_min[:2]) * 60 + int(hora_inicio_min[3:5])
+            total_min_uso = int((occupied > 0).sum())
+            denom = max(HORA_CIERRE_MINS - hi_mins, 1)
+            pct = round(total_min_uso / denom * 100, 1)
+
+            date_stats[di] = {"hora_inicio": hora_inicio_min, "min_uso": total_min_uso, "pct": pct}
+        else:
+            date_stats[di] = None
+
+        for yi in range(N_SLOTS):
+            if occupied[yi] > 0:
+                data.append([di, yi, int(occupied[yi])])
+
+    max_val = max((d[2] for d in data), default=1)
+    if max_val <= 0: max_val = 1
+
+    col_w = max(6, min(25, 1200 // max(n_dates, 1)))
+    chart_w = max(col_w * n_dates + 140, 600)
+    chart_h = 560
+
+    date_labels_full = [f"{d.day:02d}-{MESES_ES[d.month]}" for d in dates]
+
+    return f"""
+<div id="{chart_id}" style="width:100%;height:{chart_h}px;margin:0 0 12px 0;"></div>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+<script>
+(function() {{
+  var dom = document.getElementById('{chart_id}');
+  if (!dom) return;
+  var chart = echarts.init(dom);
+  var slots = {json.dumps(TIME_SLOTS)};
+  var xLabels = {json.dumps(x_labels)};
+  var dateLabels = {json.dumps(date_labels_full)};
+  var yLabels = {json.dumps(y_labels)};
+  var rawData = {json.dumps(data)};
+  var dateStats = {json.dumps({str(k): v for k, v in date_stats.items()})};
+  var salaName = {json.dumps(sala_name)};
+  function fmt(v) {{ return v.toFixed(1).replace('.', ','); }}
+  chart.setOption({{
+    tooltip: {{
+      backgroundColor: 'rgba(255,255,255,0.98)', borderColor: '{C_ACCENT}',
+      textStyle: {{ color: '{C_TEXT}', fontFamily: 'Inter, sans-serif' }},
+      position: function(pos,p,d,r,size) {{
+        var l = pos[0]+15;
+        if (l + size.contentSize[0] > size.viewSize[0]) l = pos[0] - size.contentSize[0] - 15;
+        return [l, pos[1]-20];
+      }},
+      formatter: function(p) {{
+        if (!p.data || p.data.length < 3) return '';
+        var di = p.data[0], yi = p.data[1];
+        var dateLabel = dateLabels[di];
+        var slot = slots[yi];
+        var st = dateStats[String(di)];
+        if (!st) return '<b>'+salaName+'</b><br/>'+dateLabel+'<br/>Sin actividad';
+        return '<div style="font-family:Inter,sans-serif;font-size:13px;line-height:1.7">' +
+          '<b>'+salaName+'</b> — '+dateLabel+'<br/>' +
+          'Hora: <b>'+slot+'</b><br/>' +
+          '<hr style="margin:4px 0;border-color:{C_BORDER}"/>' +
+          'Hora inicio: <b>'+st.hora_inicio+'</b><br/>' +
+          'Hora cierre: <b>{HORA_CIERRE}</b><br/>' +
+          'Uso del día: <b>'+fmt(st.pct)+'%</b> ('+st.min_uso+' min)' +
+          '</div>';
+      }}
+    }},
+    grid: {{ top: 90, bottom: 50, left: 60, right: 20 }},
+    xAxis: {{
+      type: 'category', data: xLabels, position: 'top',
+      axisLabel: {{ fontSize: 9, fontFamily: 'Inter, sans-serif', color: '{C_DARK}', interval: 0, rotate: 90 }},
+      axisTick: {{ show: false }}, axisLine: {{ show: false }}, splitLine: {{ show: false }}
+    }},
+    yAxis: {{
+      type: 'category', data: yLabels, inverse: true,
+      axisLabel: {{ fontSize: 10, fontFamily: 'Inter, sans-serif', color: '{C_MUTED}', interval: 0 }},
+      axisTick: {{ show: false }}, axisLine: {{ show: false }}, splitArea: {{ show: false }}
+    }},
+    visualMap: {{
+      min: 0, max: {max_val}, dimension: 2,
+      calculable: true, orient: 'horizontal', left: 'center', bottom: 0,
+      itemWidth: 13, itemHeight: 140,
+      text: ['Ocupado', 'Libre'],
+      textStyle: {{ fontSize: 10, fontFamily: 'Inter, sans-serif', color: '{C_MUTED}' }},
+      inRange: {{ color: ['#FFFFFF', '{C_BORDER}', '{C_MID}', '{C_ACCENT}', '{C_DARK}'] }}
+    }},
+    series: [{{
+      type: 'heatmap', data: rawData,
+      itemStyle: {{ borderColor: 'transparent', borderWidth: 0 }}
+    }}]
+  }});
+  window.addEventListener('resize', function() {{ chart.resize(); }});
+}})();
+</script>
+""", chart_h
+
+
 # ─── CORE APP MAIN ────────────────────────────────────────────────────────────
 def main():
     st.markdown('<h1 class="main-title">Uso de Salas: Análisis de Ocupación</h1>', unsafe_allow_html=True)
@@ -420,8 +568,13 @@ def main():
     st.markdown(f'<p class="sub-title">{tribunal_sel}</p>', unsafe_allow_html=True)
 
     min_d, max_d = df_trib["FEC_AUD"].min().date(), df_trib["FEC_AUD"].max().date()
-    dr = st.sidebar.slider("Rango de fechas", min_value=min_d, max_value=max_d, value=(min_d, max_d), format="DD/MM/YYYY", key=f"range_{st.session_state['filter_reset_counter']}")
-    d_start, d_end = (dr if isinstance(dr, (list, tuple)) and len(dr) == 2 else (dr, dr))
+    col_d1, col_d2 = st.sidebar.columns(2)
+    with col_d1:
+        d_start = st.date_input("Fecha inicio", value=min_d, min_value=min_d, max_value=max_d, format="DD/MM/YYYY", key=f"d_start_{st.session_state['filter_reset_counter']}")
+    with col_d2:
+        d_end = st.date_input("Fecha fin", value=max_d, min_value=min_d, max_value=max_d, format="DD/MM/YYYY", key=f"d_end_{st.session_state['filter_reset_counter']}")
+    if d_start > d_end:
+        d_start, d_end = d_end, d_start
     df_trib = df_trib[(df_trib["FEC_AUD"].dt.date >= d_start) & (df_trib["FEC_AUD"].dt.date <= d_end)]
 
     # Se agregan los filtros de Tipo Audiencia y Tipo Causa requeridos
@@ -497,8 +650,11 @@ def main():
             sala_inicio_hab[sala], sala_fin_hab[sala] = "-", "-"
 
     # PESTAÑAS DEL DASHBOARD
-    tab1, tab2, tab3 = st.tabs(["Uso de Salas", "Uso por Tipo de Audiencia", "Eficiencia de Programación"])
-    from streamlit.components.v1 import html as st_html
+    tab1, tab2, tab3 = st.tabs(["Uso de Salas", "Uso diario de agenda", "Eficiencia de Programación"])
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        from streamlit.components.v1 import html as st_html
 
     # ══════════════════════════════════════════════════════════════════════════
     # TAB 1: Uso de Salas
@@ -516,7 +672,7 @@ def main():
 
         st.markdown("---")
         html_code, hm_h = build_heatmap_html(grid, counts_grid, salas, sala_avg, global_avg, n_days, "hm_main")
-        st_html(html_code, height=hm_h + 20, scrolling=False)
+        st_html(html_code, height=hm_h + 20)
 
         if n_post15 > 0:
             st.markdown(f'<div class="note-card"><div style="font-size:0.85rem;color:{C_TEXT};"><b>{fmt_int(n_post15)}</b> audiencia{"s" if n_post15!=1 else ""} se iniciaron desde las 15:00 horas en adelante ({txt_p15}). Estos registros no se representan en el diagrama.</div></div>', unsafe_allow_html=True)
@@ -561,33 +717,21 @@ def main():
             st.markdown(f'<div class="discard-card"><div style="font-size:0.85rem;color:{C_TEXT};"><b>Registros descartados en la limpieza inicial:</b> {fmt_int(null_records)} ({fmt_float(null_pct)}%)</div><div style="font-size:0.75rem;color:{C_MUTED};margin-top:4px;">{rh}</div></div>', unsafe_allow_html=True)
 
     # ══════════════════════════════════════════════════════════════════════════
-    # TAB 2: Uso por Tipo de Audiencia (Lista desplegable multiselect restaurada)
+    # ══════════════════════════════════════════════════════════════════════════
+    # TAB 2: Uso diario de agenda
     # ══════════════════════════════════════════════════════════════════════════
     with tab2:
-        tipos_disp = sorted(df_hm["TIPO_AUDIENCIA"].dropna().unique())
-        if not tipos_disp:
-            st.info("No hay datos de tipos de audiencia válidos en el rango seleccionado.")
+        sala_daily = salas[0] if salas else None
+        if sala_daily is None:
+            st.info("No hay salas disponibles para el rango seleccionado.")
         else:
-            tipos_sel = st.multiselect(
-                "Seleccionar tipos de audiencia simultáneos:", 
-                options=tipos_disp, 
-                default=tipos_disp, 
-                placeholder="Seleccionar..."
-            )
-            
-            st.markdown("<br>", unsafe_allow_html=True)
-            
-            if not tipos_sel:
-                st.warning("Selecciona al menos un tipo de audiencia para renderizar el diagrama continuo combinado.")
+            st.markdown(f'<p class="section-title" style="margin-bottom:4px">{sala_daily}</p>', unsafe_allow_html=True)
+            df_sala_daily = df_hm[df_hm["SALA"] == sala_daily]
+            if df_sala_daily.empty:
+                st.info("No hay datos para la sala seleccionada en el rango de fechas.")
             else:
-                df_tipo_filtered = df_hm[df_hm["TIPO_AUDIENCIA"].isin(tipos_sel)]
-                n_tipo_total = len(df_trib[df_trib["TIPO_AUDIENCIA"].isin(tipos_sel)])
-                
-                g_t, c_t, sa_t, ga_t = compute_aggregated(df_tipo_filtered, salas, n_days)
-                lbl_unificado = f"Agenda Combinada ({fmt_int(n_tipo_total)} audiencias)"
-                
-                html_t, ch_t = build_heatmap_html(g_t, c_t, salas, sa_t, ga_t, n_days, "hm_tipo_unificado", title=lbl_unificado)
-                st_html(html_t, height=ch_t + 20, scrolling=False)
+                html_daily, ch_daily = build_daily_heatmap_html(df_sala_daily, sala_daily, dates_all, "hm_daily")
+                st_html(html_daily, height=ch_daily + 30)
 
     # ─── TAB 3: Eficiencia de Programación ────────────────────────────────────
     with tab3:
@@ -603,7 +747,7 @@ def main():
                 st.markdown(f'<p class="section-title">Comparación: Duración Programada vs Real</p>', unsafe_allow_html=True)
                 
                 scatter_html = build_scatter_html(df_eff, "scatter_main")
-                st_html(scatter_html, height=460, scrolling=False)
+                st_html(scatter_html, height=500)
 
                 st.markdown(f'<p class="section-title">Resumen por Tipo de Audiencia</p>', unsafe_allow_html=True)
 
